@@ -46,7 +46,9 @@ internal static class ProviderRuntimeTests
         Check(ReferenceEquals(view, root.Providers.Single(provider => provider.ProviderId == "claude")),
             "The widget must retain the provider model that owns its live quota values and diagnostics.");
         Check(view.Stale && view.Metrics.Single().Amount == "34", "Cached fallback must retain its warning state and values.");
-        Check(view.Status.Contains("20분 전") && view.Detail == snapshot.StatusDetail, "Cached fallback must retain its actual age and retry detail.");
+        Check(view.Status.Contains("20분 전") && view.Detail.Contains(snapshot.StatusDetail, StringComparison.Ordinal)
+            && view.Detail.Contains(snapshot.ObservedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"), StringComparison.Ordinal),
+            "Cached fallback must retain its actual observation time, age, and retry detail.");
         var metric = view.Metrics.Single();
         Check(view.HoverText.Contains("20분 전", StringComparison.Ordinal) && view.HoverText.Contains(snapshot.StatusDetail, StringComparison.Ordinal)
             && view.HoverText.Contains(metric.Reset, StringComparison.Ordinal),

@@ -48,7 +48,7 @@ internal static class Program
         };
 
         var failed = 0;
-        var allTests = tests.Concat(ClaudeTests.All).Concat(GrokTests.All).ToArray();
+        var allTests = tests.Concat(ClaudeTests.All).Concat(ClaudeHistoryTests.All).Concat(GrokTests.All).ToArray();
         foreach (var test in allTests)
         {
             try

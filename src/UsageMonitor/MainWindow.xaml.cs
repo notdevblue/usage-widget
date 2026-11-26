@@ -339,6 +339,12 @@ public partial class MainWindow : Window
             runtime.Failures = 0;
             runtime.View.Stale = snapshot.IsStale;
             runtime.View.Detail = snapshot.StatusDetail;
+            if (snapshot.ProviderId == "claude" && snapshot.ObservedAt != DateTimeOffset.MinValue)
+            {
+                var observation = $"한도 갱신 시각: {snapshot.ObservedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+                runtime.View.Detail = string.IsNullOrEmpty(runtime.View.Detail)
+                    ? observation : runtime.View.Detail + "\n" + observation;
+            }
             RenderSnapshots();
         }
         catch (Exception exception)

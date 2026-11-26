@@ -6,6 +6,7 @@ public sealed class ClaudeUsageProvider : IUsageProvider
     private readonly ClaudeUsageCache cache;
     private readonly ClaudeRefreshStateStore refreshStates;
     private readonly TimeProvider clock;
+    private readonly ClaudeUsageHistoryStore history;
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(10);
     private UsageSnapshot lastSnapshot = new();
     private string lastIdentity = "";
@@ -33,6 +34,7 @@ public sealed class ClaudeUsageProvider : IUsageProvider
         cache = new(cachePath);
         refreshStates = new(stateDirectory);
         this.clock = clock;
+        history = new(Path.Combine(Path.GetDirectoryName(stateDirectory) ?? stateDirectory, "claude-history"));
     }
 
     public async Task<UsageSnapshot> ReadAsync(CancellationToken ct = default)
@@ -64,6 +66,7 @@ public sealed class ClaudeUsageProvider : IUsageProvider
                 var verified = await ReadAuthenticationAsync(ct).ConfigureAwait(false);
                 if (authentication.Identity == verified.Identity)
                 {
+                    history.TryRecord(authentication.Identity, snapshot, clock.GetUtcNow());
                     lastIdentity = authentication.Identity;
                     lastSnapshot = snapshot;
                     return snapshot;
