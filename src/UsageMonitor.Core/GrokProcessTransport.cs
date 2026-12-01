@@ -9,12 +9,31 @@ internal sealed class GrokProcessTransport(string executablePath, TimeSpan reque
 {
     private const int OutputLimit = 1024 * 1024;
 
-    internal async Task CheckVersionAsync(CancellationToken ct)
+    internal async Task<Version> CheckVersionAsync(CancellationToken ct)
     {
         var result = await RunAsync(["--version"], ct).ConfigureAwait(false);
         var versionText = System.Text.RegularExpressions.Regex.Match(result.Output, @"\d+\.\d+(?:\.\d+)?").Value;
         if (result.ExitCode != 0 || !Version.TryParse(versionText, out var version) || version < new Version(1, 0))
             throw new GrokConnectionException("Grok Build 1.0 이상이 필요합니다. Grok를 업데이트해 주세요.");
+        return version;
+    }
+
+    internal async Task<JsonElement> ReadPlanUsageAsync(CancellationToken ct)
+    {
+        // Grok 2.x removed the billing ACP extension. Without a session ID,
+        // usage --json reads the subscription quota through the CLI-owned service.
+        var result = await RunAsync(["usage", "--json"], ct).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+            throw new GrokConnectionException();
+        try
+        {
+            using var document = JsonDocument.Parse(result.Output);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            throw new GrokConnectionException();
+        }
     }
 
     internal async Task<JsonElement> ReadBillingAsync(CancellationToken ct)
@@ -47,11 +66,11 @@ internal sealed class GrokProcessTransport(string executablePath, TimeSpan reque
             var output = await ReadAllAsync(process.StandardOutput, token).ConfigureAwait(false);
             await process.WaitForExitAsync(token).ConfigureAwait(false);
             return new GrokProcessResult(output, process.ExitCode);
-        }, ct).ConfigureAwait(false);
+        }, ct, checkAuthenticationError: true).ConfigureAwait(false);
     }
 
     private async Task<T> ExecuteAsync<T>(IReadOnlyList<string> arguments, string workingDirectory,
-        Func<Process, CancellationToken, Task<T>> operation, CancellationToken ct)
+        Func<Process, CancellationToken, Task<T>> operation, CancellationToken ct, bool checkAuthenticationError = false)
     {
         using var request = CancellationTokenSource.CreateLinkedTokenSource(ct);
         request.CancelAfter(requestTimeout);
@@ -77,7 +96,7 @@ internal sealed class GrokProcessTransport(string executablePath, TimeSpan reque
 
         var started = false;
         var completed = false;
-        var errors = Task.CompletedTask;
+        var errors = Task.FromResult(false);
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -86,6 +105,8 @@ internal sealed class GrokProcessTransport(string executablePath, TimeSpan reque
                 throw new GrokConnectionException();
             errors = DrainAsync(process.StandardError, request.Token);
             var result = await operation(process, request.Token).ConfigureAwait(false);
+            if (checkAuthenticationError && process.ExitCode != 0 && await errors.ConfigureAwait(false))
+                throw new GrokAuthenticationRequiredException();
             completed = true;
             return result;
         }
@@ -223,12 +244,19 @@ internal sealed class GrokProcessTransport(string executablePath, TimeSpan reque
         }
     }
 
-    private static async Task DrainAsync(StreamReader reader, CancellationToken ct)
+    private static async Task<bool> DrainAsync(StreamReader reader, CancellationToken ct)
     {
         var buffer = new char[1024];
-        while (await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false) > 0)
+        var tail = "";
+        var signedOut = false;
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
         {
+            var text = tail + new string(buffer, 0, read);
+            signedOut |= text.Contains("Not signed in.", StringComparison.OrdinalIgnoreCase);
+            tail = text.Length > 32 ? text[^32..] : text;
         }
+        return signedOut;
     }
 
     private readonly record struct GrokProcessResult(string Output, int ExitCode);

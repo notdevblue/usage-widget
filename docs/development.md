@@ -38,9 +38,11 @@
 
 Codex는 App Server의 계정·한도 API만 호출한다. Claude는 로컬 캐시를 먼저 보고, 오래됐을 때만 `get_usage(skip_behaviors: true)`를 보낸다. 캐시가 10분보다 새로우면 서버를 다시 묻지 않는다. 실패하거나 갱신 시각을 확인하지 못하면 30분, 그다음 60분을 기다리고 그 상태는 재시작 후에도 남는다.
 
-Grok는 `grok agent --no-leader --leader-socket <소켓> stdio`를 띄운 뒤 `initialize`와 `_x.ai/billing`만 보낸다. 소켓은 `%TEMP%\UsageMonitor\grok-query\leader-<guid>.sock`이고 작업 폴더도 그 임시 폴더다. 기본 `~/.grok/leader.sock`을 쓰면 이미 켜 둔 Grok 세션에 붙는다. 공식 CLI는 이 요청을 `GET /billing?format=credits`로 넘겨 `GetGrokCreditsConfig`를 읽는다. 같은 조회를 Grok 자신의 사용량 표시도 쓴다. `grok usage`는 세션의 토큰·비용이라 위젯 막대에 쓰지 않는다.
+Grok는 제공자마다 한 번 `grok --version`을 읽어 1.0 이상인지 확인하고 주 버전으로 조회 경로를 고른다. 2.x는 `grok usage --json`을 실행한다. 세션 ID를 생략하면 CLI가 관리하는 백그라운드 서비스로 구독 한도를 읽는다. 2.0.5에서 기존 ACP `_x.ai/billing`은 `-32601 Method not found`를 반환한다. 새 응답의 `status: ok`, 숫자 `usedPercent`, `period`, `resetsAt`, `plan`을 사용하며, `partialFailure`가 있거나 퍼센트가 없으면 오류다. `payAsYouGo`는 구독 한도 창에 섞지 않는다. 로그아웃 안내로 실패한 명령은 원문을 노출하지 않고 로그아웃 스냅샷으로 바꾼다. CLI의 `GROK_HOME` 환경을 따른다.
 
-Grok 응답에서 `creditUsagePercent`는 사용한 비율이다. 기간은 있는데 퍼센트가 없으면 proto3가 0을 생략한 것으로 보고 0%로 둔다. `prepaidBalance`는 한도 창이 아니다. 기간 종류가 주간·월간이면 그 이름을 쓰고, 아니면 `크레딧`이다. 창 ID는 `grok:weekly`, `grok:monthly`, `grok:credits`다. 이메일은 오지 않아 화면은 연결된 Grok 계정으로 표시한다. 인증 실패는 로그아웃 스냅샷으로 바꾸고 원문 오류는 보여 주지 않는다. 메서드가 없으면 그 Grok 버전에 청구 확장이 없는 것이므로 업데이트 안내만 보여 준다. `grok --version`은 제공자 인스턴스마다 한 번만 보고 1.0 이상을 요구한다. 응답 뒤에는 프로세스가 스스로 끝나지 않으므로 프로세스 트리를 종료한다.
+Grok 1.x는 `grok agent --no-leader --leader-socket <소켓> stdio`를 띄운 뒤 `initialize`와 `_x.ai/billing`만 보낸다. 소켓은 `%TEMP%\UsageMonitor\grok-query\leader-<guid>.sock`이고 작업 폴더도 그 임시 폴더다. 기본 `~/.grok/leader.sock`을 쓰면 이미 켜 둔 Grok 세션에 붙는다. 공식 CLI는 이 요청을 `GET /billing?format=credits`로 넘겨 `GetGrokCreditsConfig`를 읽는다. 1.x의 `grok usage <세션 ID>`는 세션의 토큰·비용이라 위젯 막대에 쓰지 않는다.
+
+Grok 1.x 응답에서 `creditUsagePercent`는 사용한 비율이다. 기간은 있는데 퍼센트가 없으면 proto3가 0을 생략한 것으로 보고 0%로 둔다. `prepaidBalance`는 한도 창이 아니다. 기간 종류가 주간·월간이면 그 이름을 쓰고, 아니면 `크레딧`이다. 창 ID는 `grok:weekly`, `grok:monthly`, `grok:credits`다. 이메일은 오지 않아 화면은 연결된 Grok 계정으로 표시한다. 인증 실패는 로그아웃 스냅샷으로 바꾸고 원문 오류는 보여 주지 않는다. 메서드가 없으면 그 Grok 버전에 청구 확장이 없는 것이므로 업데이트 안내만 보여 준다. 응답 뒤에는 프로세스가 스스로 끝나지 않으므로 프로세스 트리를 종료한다.
 
 Grok에는 제공자 안의 성공 캐시가 없다. 화면 주기마다 다시 읽는다. 실패하면 예외를 던져 마지막 값을 유지하고, 공통 실패 간격으로 다시 시도한다. 로그인 창이 끝나면 `RefreshProviderAsync`가 바로 다시 읽는다.
 
@@ -50,7 +52,7 @@ Grok에는 제공자 안의 성공 캐시가 없다. 화면 주기마다 다시 
 
 xUnit이 아니다. 각 테스트 프로젝트가 실행 파일이고 `scripts/Verify.ps1`이 Release로 빌드한 뒤 실행한다.
 
-Core 테스트 실행 파일은 가짜 CLI로 다시 진입한다. `USAGE_MONITOR_GROK_SCENARIO`를 Claude 시나리오보다 먼저 본다. 빈 문자열은 설정되지 않은 것이다. 자식 프로세스가 환경 변수를 물려받으므로 한 테스트 안에서 시나리오를 바꿀 수 있다. Grok 가짜 CLI는 인자가 `agent --no-leader --leader-socket <grok-query와 leader-가 들어간 경로> stdio`일 때만 청구 응답을 준다.
+Core 테스트 실행 파일은 가짜 CLI로 다시 진입한다. `USAGE_MONITOR_GROK_SCENARIO`를 Claude 시나리오보다 먼저 본다. 빈 문자열은 설정되지 않은 것이다. 자식 프로세스가 환경 변수를 물려받으므로 한 테스트 안에서 시나리오를 바꿀 수 있다. Grok 1.x 가짜 CLI는 인자가 `agent --no-leader --leader-socket <grok-query와 leader-가 들어간 경로> stdio`일 때만 청구 응답을 준다. 2.x 가짜 CLI는 `usage --json`만 허용하며 새 JSON 형식·로그아웃·오류·시간 초과·출력 제한·취소를 검사한다.
 
 Services 테스트는 `src/UsageMonitor/Services/*.cs`를 포함한다. 그 폴더에 파일을 추가하면 테스트 프로젝트 수정 없이 컴파일된다. `MainWindow`는 포함하지 않는다. 창 쪽 컴파일 오류는 솔루션 빌드와 Presentation 테스트가 잡는다.
 

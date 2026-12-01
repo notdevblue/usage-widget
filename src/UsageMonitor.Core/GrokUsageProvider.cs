@@ -8,7 +8,7 @@ public sealed class GrokUsageProvider : IUsageProvider
     private readonly TimeProvider clock;
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
-    private bool versionChecked;
+    private Version? version;
     private int disposed;
 
     public string Id => "grok";
@@ -33,14 +33,15 @@ public sealed class GrokUsageProvider : IUsageProvider
         await operationGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!versionChecked)
-            {
-                await transport.CheckVersionAsync(ct).ConfigureAwait(false);
-                versionChecked = true;
-            }
+            version ??= await transport.CheckVersionAsync(ct).ConfigureAwait(false);
 
             try
             {
+                if (version.Major >= 2)
+                {
+                    var usage = await transport.ReadPlanUsageAsync(ct).ConfigureAwait(false);
+                    return GrokResponseParser.ReadPlanUsage(usage, clock.GetUtcNow());
+                }
                 var result = await transport.ReadBillingAsync(ct).ConfigureAwait(false);
                 return GrokResponseParser.ReadBilling(result, clock.GetUtcNow());
             }

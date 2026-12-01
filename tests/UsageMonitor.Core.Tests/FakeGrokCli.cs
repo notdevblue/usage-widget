@@ -11,8 +11,36 @@ internal static class FakeGrokCli
         await File.AppendAllTextAsync(statePath + ".commands", JsonSerializer.Serialize(args) + Environment.NewLine);
         if (args.SequenceEqual(["--version"]))
         {
-            Console.WriteLine(scenario == "old-version" ? "grok 0.9.0" : "grok 1.0.70 (test)");
+            Console.WriteLine(scenario.StartsWith("v2-", StringComparison.Ordinal) ? "grok 2.0.5 (test, public 1.0.96) [unified]" :
+                scenario == "old-version" ? "grok 0.9.0" : "grok 1.0.70 (test)");
             return scenario == "version-fail" ? 1 : 0;
+        }
+
+        if (scenario.StartsWith("v2-", StringComparison.Ordinal))
+        {
+            if (!args.SequenceEqual(["usage", "--json"]))
+                return 9;
+            await File.WriteAllTextAsync(statePath + ".pid", Environment.ProcessId.ToString());
+            if (scenario == "v2-hang")
+                await Task.Delay(Timeout.Infinite);
+            if (scenario == "v2-output")
+            {
+                Console.WriteLine(new string('x', 1024 * 1024 + 1));
+                return 0;
+            }
+            if (scenario == "v2-fail")
+            {
+                Console.Error.WriteLine("secret-token service error");
+                return 1;
+            }
+            if (scenario == "v2-auth")
+            {
+                Console.Error.WriteLine("Error: Not signed in. secret-token grok login --device-code");
+                return 1;
+            }
+            Console.WriteLine(scenario == "v2-malformed" ? "secret-token invalid json" :
+                """{"status":"ok","plan":"Super","period":"weekly","usedPercent":25,"resetsAt":"2026-10-31T02:24:13Z","payAsYouGo":{"mode":"unlimited","usedCents":999},"partialFailure":null}""");
+            return 0;
         }
 
         if (args.Length != 5 || args[0] != "agent" || args[1] != "--no-leader" || args[2] != "--leader-socket" || args[4] != "stdio" ||

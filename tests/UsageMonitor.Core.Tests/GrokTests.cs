@@ -9,6 +9,10 @@ internal static class GrokTests
     internal static IEnumerable<(string Name, Func<Task> Run)> All =>
     [
         ("Grok credits report keeps the weekly pool and plan", CreditsReportAsync),
+        ("Grok 2 plan quota keeps percentages, periods and resets", PlanUsageAsync),
+        ("Grok 2 rejects unavailable and partial quotas", InvalidPlanUsageAsync),
+        ("Grok 2 uses the plan usage command without ACP or a model turn", PlanProviderAsync),
+        ("Grok 2 timeout and output bounds terminate the owned process", PlanLimitsAsync),
         ("Grok omitted percentage is zero for an active period", OmittedPercentAsync),
         ("Grok legacy included usage stays a monthly window", LegacyReportAsync),
         ("Grok rejects malformed percentages and empty reports", InvalidReportAsync),
@@ -20,6 +24,81 @@ internal static class GrokTests
         ("Grok cancellation and disposal terminate the owned process", CancellationAsync),
         ("Grok login stays with the official CLI", LoginAsync)
     ];
+
+    private static Task PlanUsageAsync()
+    {
+        var snapshot = ParsePlan("""
+            {"status":"ok","plan":"Super","period":"weekly","usedPercent":25.25,"resetsAt":"2026-10-31T02:24:13Z","payAsYouGo":{"mode":"unlimited","usedCents":999},"partialFailure":null}
+            """);
+        Equal(AccountKind.Grok, snapshot.Account.Kind);
+        Equal("Super", snapshot.Account.Plan);
+        var window = snapshot.Windows.Single();
+        Equal("grok:weekly", window.Id);
+        Equal("주간", window.Label);
+        Equal(25.25, window.UsedPercent);
+        Equal(74.75, window.RemainingPercent);
+        Equal(10080, window.WindowMinutes);
+        Equal(DateTimeOffset.Parse("2026-10-31T02:24:13Z"), window.ResetsAt);
+        var monthly = ParsePlan("""{"status":"ok","period":"monthly","usedPercent":0}""").Windows.Single();
+        Equal("grok:monthly", monthly.Id);
+        Equal(0d, monthly.UsedPercent);
+        Equal(43200, monthly.WindowMinutes);
+        var unknown = ParsePlan("""{"status":"ok","period":"future","usedPercent":150}""").Windows.Single();
+        Equal("grok:credits", unknown.Id);
+        Equal(0, unknown.WindowMinutes);
+        Equal(100d, unknown.UsedPercent);
+        return Task.CompletedTask;
+    }
+
+    private static async Task InvalidPlanUsageAsync()
+    {
+        foreach (var json in new[] { "null", "[]", "{}", """{"status":"error","usedPercent":0}""",
+            """{"status":"ok"}""", """{"status":"ok","usedPercent":null}""", """{"status":"ok","usedPercent":"25"}""",
+            """{"status":"ok","usedPercent":-1}""", """{"status":"ok","usedPercent":1e999}""",
+            """{"status":"ok","usedPercent":0,"partialFailure":"secret-token"}""" })
+            await ThrowsAsync<GrokConnectionException>(() => Task.FromResult(ParsePlan(json)));
+    }
+
+    private static async Task PlanProviderAsync()
+    {
+        using (var scenario = new Scenario("v2-plan"))
+        {
+            await using var provider = scenario.CreateProvider();
+            for (var i = 0; i < 2; i++)
+            {
+                var snapshot = await provider.ReadAsync();
+                Equal("Super", snapshot.Account.Plan);
+                Equal(25d, snapshot.Windows.Single().UsedPercent);
+            }
+            var commands = File.ReadAllLines(scenario.Path + ".commands");
+            Equal(3, commands.Length);
+            Equal("[\"--version\"]", commands[0]);
+            True(commands.Skip(1).All(line => line == "[\"usage\",\"--json\"]"));
+            True(!File.Exists(scenario.Path + ".requests"));
+            True(!IsProcessRunning(await scenario.ReadPidAsync()));
+        }
+        foreach (var name in new[] { "v2-fail", "v2-malformed" })
+        {
+            using var scenario = new Scenario(name);
+            await using var provider = scenario.CreateProvider();
+            var error = await ThrowsAsync<GrokConnectionException>(() => provider.ReadAsync());
+            True(!error.ToString().Contains("secret", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private static async Task PlanLimitsAsync()
+    {
+        foreach (var name in new[] { "v2-hang", "v2-output" })
+        {
+            using var scenario = new Scenario(name);
+            await using var provider = scenario.CreateProvider(timeout: TimeSpan.FromSeconds(1));
+            if (name == "v2-hang")
+                await ThrowsAsync<TimeoutException>(() => provider.ReadAsync());
+            else
+                await ThrowsAsync<GrokConnectionException>(() => provider.ReadAsync());
+            True(!IsProcessRunning(await scenario.ReadPidAsync()));
+        }
+    }
 
     private static Task CreditsReportAsync()
     {
@@ -101,15 +180,18 @@ internal static class GrokTests
 
     private static async Task AuthenticationAsync()
     {
-        using var scenario = new Scenario("auth");
-        await using var provider = scenario.CreateProvider();
-        var snapshot = await provider.ReadAsync();
-        Equal(AccountKind.SignedOut, snapshot.Account.Kind);
-        Equal(0, snapshot.Windows.Count);
-        True(!snapshot.ToString().Contains("secret", StringComparison.OrdinalIgnoreCase));
-        var again = await provider.ReadAsync();
-        Equal(AccountKind.SignedOut, again.Account.Kind);
-        Equal(3, File.ReadAllLines(scenario.Path + ".commands").Length);
+        foreach (var name in new[] { "auth", "v2-auth" })
+        {
+            using var scenario = new Scenario(name);
+            await using var provider = scenario.CreateProvider();
+            var snapshot = await provider.ReadAsync();
+            Equal(AccountKind.SignedOut, snapshot.Account.Kind);
+            Equal(0, snapshot.Windows.Count);
+            True(!snapshot.ToString().Contains("secret", StringComparison.OrdinalIgnoreCase));
+            var again = await provider.ReadAsync();
+            Equal(AccountKind.SignedOut, again.Account.Kind);
+            Equal(3, File.ReadAllLines(scenario.Path + ".commands").Length);
+        }
     }
 
     private static async Task HiddenErrorsAsync()
@@ -157,9 +239,10 @@ internal static class GrokTests
 
     private static async Task CancellationAsync()
     {
+        foreach (var name in new[] { "hang", "v2-hang" })
         foreach (var dispose in new[] { false, true })
         {
-            using var scenario = new Scenario("hang");
+            using var scenario = new Scenario(name);
             var provider = scenario.CreateProvider();
             using var cancellation = new CancellationTokenSource();
             try
@@ -193,6 +276,12 @@ internal static class GrokTests
     {
         using var document = JsonDocument.Parse(json);
         return GrokResponseParser.ReadBilling(document.RootElement, DateTimeOffset.Parse("2026-10-26T00:00:00Z"));
+    }
+
+    private static UsageSnapshot ParsePlan(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return GrokResponseParser.ReadPlanUsage(document.RootElement, DateTimeOffset.Parse("2026-10-26T00:00:00Z"));
     }
 
     private static void Equal<T>(T expected, T actual) where T : notnull

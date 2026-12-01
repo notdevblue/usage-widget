@@ -5,6 +5,32 @@ namespace UsageMonitor.Core;
 
 internal static class GrokResponseParser
 {
+    internal static UsageSnapshot ReadPlanUsage(JsonElement result, DateTimeOffset observedAt)
+    {
+        if (result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String || status.GetString() != "ok" ||
+            result.TryGetProperty("partialFailure", out var failure) && failure.ValueKind != JsonValueKind.Null ||
+            !result.TryGetProperty("usedPercent", out var used) || !TryReadPercent(used, out var percent))
+            throw new GrokConnectionException();
+
+        var period = result.TryGetProperty("period", out var type) && type.ValueKind == JsonValueKind.String
+            ? type.GetString() : "";
+        var (id, label, minutes) = period switch
+        {
+            "weekly" => ("grok:weekly", "주간", 10080),
+            "monthly" => ("grok:monthly", "월간", 43200),
+            _ => ("grok:credits", "크레딧", 0)
+        };
+        return Snapshot(ReadPlan(result), [new UsageWindow
+        {
+            Id = id,
+            Label = label,
+            UsedPercent = percent,
+            WindowMinutes = minutes,
+            ResetsAt = ReadTime(result, "resetsAt")
+        }], observedAt);
+    }
+
     internal static UsageSnapshot ReadBilling(JsonElement result, DateTimeOffset observedAt)
     {
         if (result.ValueKind != JsonValueKind.Object)
@@ -133,7 +159,7 @@ internal static class GrokResponseParser
 
     private static string ReadPlan(JsonElement result)
     {
-        foreach (var name in new[] { "subscription_tier", "subscriptionTier" })
+        foreach (var name in new[] { "subscription_tier", "subscriptionTier", "plan" })
         {
             if (!result.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
                 continue;
