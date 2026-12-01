@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace UsageMonitor.Core;
 
-internal sealed class GrokProcessTransport(string executablePath, TimeSpan requestTimeout)
+internal sealed class GrokProcessTransport(string executablePath, TimeSpan requestTimeout, string profileDirectory = "")
 {
     private const int OutputLimit = 1024 * 1024;
 
@@ -91,6 +91,7 @@ internal sealed class GrokProcessTransport(string executablePath, TimeSpan reque
         };
         if (workingDirectory.Length > 0)
             process.StartInfo.WorkingDirectory = workingDirectory;
+        ProviderProfile.Apply(process.StartInfo, "grok", profileDirectory);
         foreach (var argument in arguments)
             process.StartInfo.ArgumentList.Add(argument);
 

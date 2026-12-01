@@ -16,6 +16,7 @@ var assertions = 0;
 try
 {
     TestSettings();
+    AccountProfileTests.Run(temporaryDirectory, Assert);
     TestThemeCatalog();
     AppearanceTests.Run(temporaryDirectory, Assert);
     ProviderVisibilityTests.Run(temporaryDirectory, Assert);

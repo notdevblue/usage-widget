@@ -5,6 +5,7 @@ namespace UsageMonitor.Core;
 public sealed class CodexUsageProvider : IUsageProvider
 {
     private readonly string executablePath;
+    private readonly string profileDirectory;
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
     private readonly object loginGate = new();
@@ -18,10 +19,11 @@ public sealed class CodexUsageProvider : IUsageProvider
     public string DisplayName => "Codex";
     public event EventHandler StateChanged = delegate { };
 
-    public CodexUsageProvider(string executablePath)
+    public CodexUsageProvider(string executablePath, string profileDirectory = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         this.executablePath = executablePath;
+        this.profileDirectory = profileDirectory;
         transport = CreateTransport();
     }
 
@@ -178,7 +180,7 @@ public sealed class CodexUsageProvider : IUsageProvider
 
     private CodexAppServerTransport CreateTransport()
     {
-        var connection = new CodexAppServerTransport(executablePath);
+        var connection = new CodexAppServerTransport(executablePath, profileDirectory);
         connection.NotificationReceived += HandleNotification;
         connection.ConnectionClosed += FailLogins;
         return connection;

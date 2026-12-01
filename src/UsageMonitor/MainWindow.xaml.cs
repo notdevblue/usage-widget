@@ -33,7 +33,7 @@ public partial class MainWindow : Window
     private readonly UsageProviderCatalog _catalog = new();
     private readonly RefreshSchedule _schedule = new();
     private readonly Dictionary<string, SettingsWindow> _dialogs = new();
-    private readonly ProviderRuntime[] _providers = [new("codex", "Codex"), new("claude", "Claude"), new("grok", "Grok")];
+    private ProviderRuntime[] _providers = [new("codex", "Codex"), new("claude", "Claude"), new("grok", "Grok")];
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherTimer _refreshTimer = new();
     private readonly DispatcherTimer _clockTimer = new();
@@ -72,6 +72,7 @@ public partial class MainWindow : Window
         ApplyAppearance();
         Topmost = _settings.AlwaysOnTop;
         if (_settings.HasPosition) { Left = _settings.Left; Top = _settings.Top; }
+        _providers = _providers.Concat(_settings.Accounts.Select(CreateAccountRuntime)).ToArray();
         foreach (var runtime in _providers)
         {
             runtime.StateChanged = (sender, args) => Dispatcher.BeginInvoke(() => _ = RefreshProviderAsync(runtime));
@@ -84,7 +85,7 @@ public partial class MainWindow : Window
             {
                 runtime.Location = Locate(runtime.Id);
                 if (runtime.Location.Found)
-                    AttachProvider(runtime, _catalog.Create(runtime.Id, runtime.Location.Path));
+                    AttachProvider(runtime, _catalog.Create(runtime.Id, runtime.Location.Path, runtime.ProfileDirectory));
             }
         }
 
@@ -239,6 +240,16 @@ public partial class MainWindow : Window
         window.ClaudeExecutableRequested += () => _ = ChooseExecutableAsync(Runtime("claude"));
         window.GrokLoginRequested += () => OpenGrokLogin(Runtime("grok"));
         window.GrokExecutableRequested += () => _ = ChooseExecutableAsync(Runtime("grok"));
+        window.AccountAddRequested += (provider, name, directory) => _ = AddAccountAsync(provider, name, directory);
+        window.AccountLoginRequested += id =>
+        {
+            var runtime = _providers.SingleOrDefault(runtime => runtime.AccountId == id);
+            if (runtime is null) return;
+            if (runtime.Id == "claude") OpenClaudeLogin(runtime);
+            else if (runtime.Id == "grok") OpenGrokLogin(runtime);
+            else _ = ConnectAsync(runtime);
+        };
+        window.AccountRemoveRequested += id => _ = RemoveAccountAsync(id);
         window.QuitRequested += () => _ = QuitAsync();
         window.Closed += (sender, args) => _dialogs.Remove("settings");
         UpdateView();
@@ -273,7 +284,92 @@ public partial class MainWindow : Window
         return "Windows 로그인 시 자동 실행을 껐어요.";
     }
 
-    private ProviderRuntime Runtime(string id) => _providers.Single(runtime => runtime.Id == id);
+    private ProviderRuntime Runtime(string id) => _providers.First(runtime => runtime.Id == id && !runtime.IsAdditional);
+
+    private static ProviderRuntime CreateAccountRuntime(AccountProfile profile) => new(profile.ProviderId,
+        profile.ProviderId switch { "claude" => "Claude", "grok" => "Grok", _ => "Codex" }, profile);
+
+    private async Task AddAccountAsync(string providerId, string name, string directory)
+    {
+        if (_preview || _quitting)
+            return;
+        try
+        {
+            if (_providers.Any(runtime => runtime.Id == providerId && runtime.Transitioning))
+                throw new ArgumentException("실행 파일을 연결하는 중이에요. 잠시 후 계정을 추가해주세요.");
+            if (_settings.Accounts.Any(account => account.ProviderId == providerId && string.Equals(account.Name, name.Trim(), StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("같은 서비스에서는 다른 계정 이름을 사용해주세요.");
+            var profile = new AccountProfile { ProviderId = providerId, Name = name };
+            directory = directory.Trim();
+            if (directory.Length == 0)
+                directory = Path.Combine(Path.GetDirectoryName(_store.FilePath)!, "accounts", providerId, profile.Id);
+            else if (!Path.IsPathFullyQualified(directory))
+                throw new ArgumentException("로그인 폴더는 전체 경로를 입력해주세요.");
+            profile = profile with { Directory = Path.GetFullPath(directory) };
+            var defaultDirectory = providerId switch
+            {
+                "codex" => Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"),
+                "claude" => Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"),
+                _ => Environment.GetEnvironmentVariable("GROK_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok")
+            };
+            if (string.Equals(Path.TrimEndingDirectorySeparator(profile.Directory),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(defaultDirectory)), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("기본 계정과 다른 로그인 폴더를 선택해주세요.");
+            var accounts = AccountProfile.Normalize([.. _settings.Accounts, profile]);
+            if (accounts.Length != _settings.Accounts.Length + 1)
+                throw new ArgumentException("이미 등록한 로그인 폴더이거나 올바르지 않은 계정이에요.");
+            profile = accounts.Single(account => account.Id == profile.Id);
+            Directory.CreateDirectory(profile.Directory);
+            var runtime = CreateAccountRuntime(profile);
+            runtime.StateChanged = (_, _) => Dispatcher.BeginInvoke(() => _ = RefreshProviderAsync(runtime));
+            runtime.Location = Locate(providerId);
+            if (runtime.Location.Found)
+                AttachProvider(runtime, _catalog.Create(runtime.Id, runtime.Location.Path, runtime.ProfileDirectory));
+            var updated = _settings with { Accounts = accounts };
+            if (!_store.TrySave(updated))
+            {
+                await runtime.Provider.DisposeAsync();
+                throw new IOException("계정 설정을 저장하지 못했어요.");
+            }
+            _settings = updated;
+            _providers = [.. _providers, runtime];
+            foreach (var dialog in _dialogs.Values)
+                dialog.ShowFeedback($"{profile.Name} 계정을 추가했어요. 해당 계정의 로그인 버튼으로 연결해주세요.");
+            RenderSnapshots();
+            await RefreshProviderAsync(runtime);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException
+            or ArgumentException or NotSupportedException)
+        {
+            foreach (var dialog in _dialogs.Values)
+                dialog.ShowFeedback(error is ArgumentException ? error.Message : "계정을 추가하지 못했어요. 로그인 폴더와 설정 파일 권한을 확인해주세요.");
+        }
+    }
+
+    private async Task RemoveAccountAsync(string accountId)
+    {
+        var runtime = _providers.SingleOrDefault(runtime => runtime.AccountId == accountId && runtime.IsAdditional);
+        if (_preview || _quitting || runtime is null || runtime.LoginPending || runtime.Transitioning)
+            return;
+        var updated = _settings with { Accounts = _settings.Accounts.Where(account => account.Id != accountId).ToArray() };
+        if (!_store.TrySave(updated))
+        {
+            foreach (var dialog in _dialogs.Values)
+                dialog.ShowFeedback("계정 설정을 저장하지 못했어요.");
+            return;
+        }
+        _settings = updated;
+        runtime.Removed = true;
+        runtime.Generation++;
+        _providers = _providers.Where(other => other != runtime).ToArray();
+        RenderSnapshots();
+        ScheduleNext();
+        // Remove the monitor entry only; the CLI still owns its login files.
+        DetachProvider(runtime);
+        await runtime.Provider.DisposeAsync();
+        await runtime.Gate.WaitAsync();
+        runtime.Gate.Release();
+    }
 
     private ExecutableLocation Locate(string id, string preferredPath = "") => id switch
     {
@@ -304,7 +400,7 @@ public partial class MainWindow : Window
 
     private async Task RefreshProviderAsync(ProviderRuntime runtime)
     {
-        if (_quitting || runtime.LoginPending || runtime.Transitioning || !await runtime.Gate.WaitAsync(0))
+        if (_quitting || runtime.Removed || runtime.LoginPending || runtime.Transitioning || !await runtime.Gate.WaitAsync(0))
             return;
         runtime.Refreshing = true;
         var generation = runtime.Generation;
@@ -321,7 +417,7 @@ public partial class MainWindow : Window
                 {
                     runtime.Location = Locate(runtime.Id);
                     if (runtime.Location.Found)
-                        AttachProvider(runtime, _catalog.Create(runtime.Id, runtime.Location.Path));
+                        AttachProvider(runtime, _catalog.Create(runtime.Id, runtime.Location.Path, runtime.ProfileDirectory));
                 }
                 if (!runtime.Location.Found)
                 {
@@ -332,7 +428,7 @@ public partial class MainWindow : Window
                 }
             }
             var snapshot = await runtime.Provider.ReadAsync(_lifetime.Token);
-            if (runtime.LoginPending || _quitting || generation != runtime.Generation)
+            if (runtime.Removed || runtime.LoginPending || _quitting || generation != runtime.Generation)
                 return;
             runtime.Snapshot = snapshot;
             runtime.HasSnapshot = true;
@@ -349,7 +445,7 @@ public partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            if (runtime.LoginPending || _quitting || generation != runtime.Generation)
+            if (runtime.Removed || runtime.LoginPending || _quitting || generation != runtime.Generation)
                 return;
             runtime.Failures = Math.Min(runtime.Failures + 1, 5);
             runtime.View.Stale = runtime.HasSnapshot;
@@ -408,7 +504,8 @@ public partial class MainWindow : Window
         return common.Length > 0 ? common : windows;
     }
 
-    private ProviderRuntime[] DisplayProviders() => _providers.Where(runtime => _settings.IsProviderVisible(runtime.Id)).ToArray();
+    private ProviderRuntime[] DisplayProviders() => _providers.Where(runtime => _settings.IsProviderVisible(runtime.Id))
+        .OrderBy(runtime => runtime.Id switch { "codex" => 0, "claude" => 1, _ => 2 }).ToArray();
 
     private void RenderSnapshots()
     {
@@ -441,9 +538,10 @@ public partial class MainWindow : Window
 
     private static string ProviderTrayText(ProviderRuntime runtime)
     {
+        var name = runtime.IsAdditional ? $"{runtime.Name}({runtime.AccountLabel})" : runtime.Name;
         if (runtime.View.Metrics.Count > 0)
-            return $"{runtime.Name} {runtime.View.Metrics[0].Label} {runtime.View.Metrics[0].Amount}%";
-        return $"{runtime.Name} {runtime.View.EmptyTitle}";
+            return $"{name} {runtime.View.Metrics[0].Label} {runtime.View.Metrics[0].Amount}%";
+        return $"{name} {runtime.View.EmptyTitle}";
     }
 
     private void RenderProvider(ProviderRuntime runtime)
@@ -549,7 +647,8 @@ public partial class MainWindow : Window
             var allMetrics = VisibleWindows(runtime).Select(window => new UsageMetric(window, DateTimeOffset.Now,
                 BrushResource("UsageBrush"), BrushResource("WarningBrush"), BrushResource("ErrorBrush"))).ToArray();
             var limits = ProviderLimits(allMetrics, view.EmptyBody);
-            view.HoverText = $"{runtime.Name} {view.Plan}\n{limits}\n{view.Status}";
+            view.AccountLabel = _providers.Count(other => other.Id == runtime.Id) > 1 ? runtime.AccountLabel : "";
+            view.HoverText = $"{runtime.Name} · {runtime.AccountLabel}\n{view.Account} {view.Plan}\n{limits}\n{view.Status}";
             if (view.Detail.Length > 0)
                 view.HoverText += $"\n{view.Detail}";
             view.Update();
@@ -564,6 +663,11 @@ public partial class MainWindow : Window
             _view.HoverText += $"\n{_settingsError}";
         foreach (var dialog in _dialogs.Values)
         {
+            dialog.UpdateAccounts(_settings.Accounts, _providers.Where(runtime => runtime.IsAdditional)
+                .ToDictionary(runtime => runtime.AccountId, runtime => new AccountConnectionState(
+                    ConnectionAccount(runtime.View), runtime.View.ActionText, runtime.View.Detail,
+                    !_preview && !runtime.Transitioning && (runtime.Id == "codex" || !runtime.LoginPending),
+                    !_preview && !runtime.Transitioning && !runtime.LoginPending)));
             var codex = _providers[0].View;
             var claude = _providers[1].View;
             dialog.UpdateConnection(ConnectionAccount(codex), codex.ActionText, !_preview && !_providers[0].Transitioning, codex.RuntimeMissing, codex.Detail);
@@ -592,7 +696,7 @@ public partial class MainWindow : Window
 
     private async Task ConnectAsync(ProviderRuntime runtime)
     {
-        if (_preview || _quitting || runtime.Transitioning)
+        if (_preview || _quitting || runtime.Removed || runtime.Transitioning)
             return;
         if (!runtime.Location.Found) { OpenUrl("https://developers.openai.com/codex/cli", runtime); return; }
         if (runtime.LoginPending)
@@ -638,18 +742,19 @@ public partial class MainWindow : Window
         {
             runtime.LoginPending = false;
             runtime.Login = new();
-            if (!_quitting) { await RefreshProviderAsync(runtime); UpdateView(); }
+            if (!_quitting && !runtime.Removed) { await RefreshProviderAsync(runtime); UpdateView(); }
         }
     }
 
     private void OpenClaudeLogin(ProviderRuntime runtime)
     {
-        if (_preview || _quitting || runtime.Transitioning || runtime.LoginPending)
+        if (_preview || _quitting || runtime.Removed || runtime.Transitioning || runtime.LoginPending)
             return;
         if (!runtime.Location.Found) { OpenUrl("https://code.claude.com/docs/en/setup", runtime); return; }
         try
         {
             var start = new ProcessStartInfo(runtime.Location.Path) { UseShellExecute = true };
+            ProviderProfile.Apply(start, runtime.Id, runtime.ProfileDirectory);
             start.ArgumentList.Add("auth");
             start.ArgumentList.Add("login");
             if (Process.Start(start) is not Process process)
@@ -672,12 +777,13 @@ public partial class MainWindow : Window
 
     private void OpenGrokLogin(ProviderRuntime runtime)
     {
-        if (_preview || _quitting || runtime.Transitioning || runtime.LoginPending)
+        if (_preview || _quitting || runtime.Removed || runtime.Transitioning || runtime.LoginPending)
             return;
         if (!runtime.Location.Found) { OpenUrl("https://x.ai/cli", runtime); return; }
         try
         {
             var start = new ProcessStartInfo(runtime.Location.Path) { UseShellExecute = true };
+            ProviderProfile.Apply(start, runtime.Id, runtime.ProfileDirectory);
             start.ArgumentList.Add("login");
             if (Process.Start(start) is not Process process)
                 throw new InvalidOperationException();
@@ -706,7 +812,7 @@ public partial class MainWindow : Window
         {
             process.Dispose();
             runtime.LoginPending = false;
-            if (!_quitting)
+            if (!_quitting && !runtime.Removed)
                 await RefreshProviderAsync(runtime);
         }
     }
@@ -720,7 +826,7 @@ public partial class MainWindow : Window
         {
             process.Dispose();
             runtime.LoginPending = false;
-            if (!_quitting)
+            if (!_quitting && !runtime.Removed)
                 await RefreshProviderAsync(runtime);
         }
     }
@@ -743,39 +849,51 @@ public partial class MainWindow : Window
             UpdateView();
             return;
         }
-        var acquired = false;
-        runtime.Transitioning = true;
+        var affected = _providers.Where(other => other.Id == runtime.Id).ToArray();
+        if (affected.Any(other => other.LoginPending || other.Transitioning))
+            return;
+        var acquired = new List<ProviderRuntime>();
+        foreach (var other in affected)
+            other.Transitioning = true;
         UpdateView();
         ScheduleNext();
         try
         {
-            await runtime.Gate.WaitAsync(_lifetime.Token);
-            acquired = true;
-            if (_quitting || runtime.LoginPending)
+            foreach (var other in affected)
+            {
+                await other.Gate.WaitAsync(_lifetime.Token);
+                acquired.Add(other);
+            }
+            if (_quitting)
                 return;
-            DetachProvider(runtime);
-            await runtime.Provider.DisposeAsync();
-            runtime.Location = location;
-            AttachProvider(runtime, _catalog.Create(runtime.Id, location.Path));
+            foreach (var other in affected)
+            {
+                DetachProvider(other);
+                await other.Provider.DisposeAsync();
+                other.Location = location;
+                AttachProvider(other, _catalog.Create(other.Id, location.Path, other.ProfileDirectory));
+                ResetConnectionPresentation(other);
+            }
             _settings = runtime.Id switch
             {
                 "claude" => _settings with { ClaudePath = location.Path },
                 "grok" => _settings with { GrokPath = location.Path },
                 _ => _settings with { CodexPath = location.Path }
             };
-            ResetConnectionPresentation(runtime);
             SaveSettings();
         }
         catch (OperationCanceledException) when (_quitting) { return; }
         catch (Exception exception) { runtime.View.Detail = FriendlyError(exception, runtime.Name); UpdateView(); }
         finally
         {
-            if (acquired) runtime.Gate.Release();
-            runtime.Transitioning = false;
+            foreach (var other in acquired)
+                other.Gate.Release();
+            foreach (var other in affected)
+                other.Transitioning = false;
             UpdateView();
             ScheduleNext();
         }
-        await RefreshProviderAsync(runtime);
+        await Task.WhenAll(affected.Select(RefreshProviderAsync));
     }
 
     private void ApplyTheme()

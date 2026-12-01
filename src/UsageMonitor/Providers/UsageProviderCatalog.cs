@@ -8,18 +8,18 @@ namespace UsageMonitor.Providers;
 
 public sealed class UsageProviderCatalog
 {
-    private readonly Dictionary<string, Func<string, IUsageProvider>> _factories = new(StringComparer.OrdinalIgnoreCase)
+    private readonly Dictionary<string, Func<string, string, IUsageProvider>> _factories = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["codex"] = path => new CodexUsageProvider(path),
-        ["claude"] = path => new ClaudeUsageProvider(path),
-        ["grok"] = path => new GrokUsageProvider(path)
+        ["codex"] = (path, directory) => new CodexUsageProvider(path, directory),
+        ["claude"] = (path, directory) => new ClaudeUsageProvider(path, directory),
+        ["grok"] = (path, directory) => new GrokUsageProvider(path, directory)
     };
 
-    public IUsageProvider Create(string id, string executablePath)
+    public IUsageProvider Create(string id, string executablePath, string profileDirectory = "")
     {
         if (!_factories.TryGetValue(id, out var factory))
             throw new ArgumentException("지원하지 않는 사용량 제공자예요.", nameof(id));
-        return factory(executablePath);
+        return factory(executablePath, profileDirectory);
     }
 }
 

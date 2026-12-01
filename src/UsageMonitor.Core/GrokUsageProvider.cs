@@ -14,14 +14,14 @@ public sealed class GrokUsageProvider : IUsageProvider
     public string Id => "grok";
     public string DisplayName => "Grok";
 
-    public GrokUsageProvider(string executablePath) : this(executablePath, TimeSpan.FromSeconds(30), TimeProvider.System)
+    public GrokUsageProvider(string executablePath, string profileDirectory = "") : this(executablePath, TimeSpan.FromSeconds(30), TimeProvider.System, profileDirectory)
     {
     }
 
-    internal GrokUsageProvider(string executablePath, TimeSpan requestTimeout, TimeProvider clock)
+    internal GrokUsageProvider(string executablePath, TimeSpan requestTimeout, TimeProvider clock, string profileDirectory = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
-        transport = new(executablePath, requestTimeout);
+        transport = new(executablePath, requestTimeout, profileDirectory);
         this.clock = clock;
     }
 

@@ -18,7 +18,10 @@ public sealed class ClaudeUsageProvider : IUsageProvider
     public string Id => "claude";
     public string DisplayName => "Claude";
 
-    public ClaudeUsageProvider(string executablePath) : this(executablePath, TimeSpan.FromSeconds(30))
+    public ClaudeUsageProvider(string executablePath, string profileDirectory = "")
+        : this(executablePath, TimeSpan.FromSeconds(30),
+            profileDirectory.Length > 0 ? Path.Combine(profileDirectory, ".claude.json") : ClaudeUsageCache.DefaultPath,
+            ClaudeRefreshStateStore.DefaultDirectory, TimeProvider.System, profileDirectory)
     {
     }
 
@@ -27,10 +30,10 @@ public sealed class ClaudeUsageProvider : IUsageProvider
     {
     }
 
-    internal ClaudeUsageProvider(string executablePath, TimeSpan requestTimeout, string cachePath, string stateDirectory, TimeProvider clock)
+    internal ClaudeUsageProvider(string executablePath, TimeSpan requestTimeout, string cachePath, string stateDirectory, TimeProvider clock, string profileDirectory = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
-        transport = new(executablePath, requestTimeout);
+        transport = new(executablePath, requestTimeout, profileDirectory);
         cache = new(cachePath);
         refreshStates = new(stateDirectory);
         this.clock = clock;

@@ -81,7 +81,8 @@ public sealed class SettingsStore
             RefreshSeconds = Math.Clamp(settings.RefreshSeconds, 30, 600),
             CodexPath = settings.CodexPath ?? "",
             ClaudePath = settings.ClaudePath ?? "",
-            GrokPath = settings.GrokPath ?? ""
+            GrokPath = settings.GrokPath ?? "",
+            Accounts = AccountProfile.Normalize(settings.Accounts)
         };
     }
 

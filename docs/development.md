@@ -26,10 +26,10 @@
 
 - `UsageProviderCatalog` 팩토리. 미리보기 이름·계정 종류·창도 여기서 고른다.
 - `AccountKind`. 연결됨으로 볼 종류는 `MainWindow`의 `ChatGpt`, `Claude`, `Grok` 조건에 추가한다.
-- `MainWindow`의 `_providers` 배열. 순서는 `codex`, `claude`, `grok`다. 설정 창의 Codex·Claude는 `[0]`, `[1]`을 직접 쓴다. 새 제공자는 배열 끝에 두고 `Runtime(id)`로 찾는다.
+- `MainWindow`의 `_providers` 배열. 순서는 `codex`, `claude`, `grok`다. 기본 계정 3개 뒤에 `AppSettings.Accounts`의 추가 계정을 붙인다. `Id`는 서비스 종류이며 `AccountId`는 계정 고유 ID다. 기본 계정은 `Runtime(id)`로 찾고 추가 계정 이벤트는 `AccountId`로 찾는다.
 - 실행 파일 탐색 클래스. native `.exe`만 받는다. `.cmd`와 `.ps1`은 거절한다. 순서는 저장된 경로, PATH, 사용자 설치 경로다.
 - `AppSettings`와 `SettingsStore.Normalize`. 없는 값은 빈 문자열로 맞추고, 기존 설정은 유지한다.
-- 설정 창 섹션과 로그인 버튼. 로그인은 각 CLI의 공식 창을 `UseShellExecute`로 연다.
+- 설정 창 섹션과 로그인 버튼. 로그인은 각 CLI의 공식 창으로 연다. 추가 계정은 `ProviderProfile.Apply`로 자식 환경을 지정하므로 `UseShellExecute = false`를 사용한다.
 - Core 테스트의 `allTests`, Services 테스트의 `Run` 호출, Presentation의 서비스별 표시 검증.
 
 ## 사용량을 조회만 하기
@@ -38,7 +38,7 @@
 
 Codex는 App Server의 계정·한도 API만 호출한다. Claude는 로컬 캐시를 먼저 보고, 오래됐을 때만 `get_usage(skip_behaviors: true)`를 보낸다. 캐시가 10분보다 새로우면 서버를 다시 묻지 않는다. 실패하거나 갱신 시각을 확인하지 못하면 30분, 그다음 60분을 기다리고 그 상태는 재시작 후에도 남는다.
 
-Grok는 제공자마다 한 번 `grok --version`을 읽어 1.0 이상인지 확인하고 주 버전으로 조회 경로를 고른다. 2.x는 `grok usage --json`을 실행한다. 세션 ID를 생략하면 CLI가 관리하는 백그라운드 서비스로 구독 한도를 읽는다. 2.0.5에서 기존 ACP `_x.ai/billing`은 `-32601 Method not found`를 반환한다. 새 응답의 `status: ok`, 숫자 `usedPercent`, `period`, `resetsAt`, `plan`을 사용하며, `partialFailure`가 있거나 퍼센트가 없으면 오류다. `payAsYouGo`는 구독 한도 창에 섞지 않는다. 로그아웃 안내로 실패한 명령은 원문을 노출하지 않고 로그아웃 스냅샷으로 바꾼다. CLI의 `GROK_HOME` 환경을 따른다.
+Grok는 제공자마다 한 번 `grok --version`을 읽어 1.0 이상인지 확인하고 주 버전으로 조회 경로를 고른다. 2.x는 `grok usage --json`을 실행한다. 세션 ID를 생략하면 CLI가 관리하는 백그라운드 서비스로 구독 한도를 읽는다. 2.0.5에서 기존 ACP `_x.ai/billing`은 `-32601 Method not found`를 반환한다. 새 응답의 `status: ok`, 숫자 `usedPercent`, `period`, `resetsAt`, `plan`을 사용하며, `partialFailure`가 있거나 퍼센트가 없으면 오류다. `payAsYouGo`는 구독 한도 창에 섞지 않는다. 로그아웃 안내로 실패한 명령은 원문을 노출하지 않고 로그아웃 스냅샷으로 바꾼다. `GROK_HOME`은 이 명령에도 같은 방식으로 적용한다.
 
 Grok 1.x는 `grok agent --no-leader --leader-socket <소켓> stdio`를 띄운 뒤 `initialize`와 `_x.ai/billing`만 보낸다. 소켓은 `%TEMP%\UsageMonitor\grok-query\leader-<guid>.sock`이고 작업 폴더도 그 임시 폴더다. 기본 `~/.grok/leader.sock`을 쓰면 이미 켜 둔 Grok 세션에 붙는다. 공식 CLI는 이 요청을 `GET /billing?format=credits`로 넘겨 `GetGrokCreditsConfig`를 읽는다. 1.x의 `grok usage <세션 ID>`는 세션의 토큰·비용이라 위젯 막대에 쓰지 않는다.
 
@@ -48,11 +48,19 @@ Grok에는 제공자 안의 성공 캐시가 없다. 화면 주기마다 다시 
 
 공통 주기는 `RefreshSchedule`이다. `refreshSeconds` 기본값은 60이고 30에서 600 사이다. 표시 중에는 그 값, 숨김 중에는 3배다. 실패가 있으면 표시 중 첫 실패는 약 2분, 다음은 약 4분, 상한은 5분이다. 숨김 중 첫 실패는 5분이다. 가까운 한도 초기화는 그 시각 직후로 당길 수 있지만 실패 대기보다 앞당기지 않는다. 설정 파일은 `%LOCALAPPDATA%/UsageMonitor/settings.json`이다.
 
+## 여러 계정
+
+기존 설정의 경로·표시 옵션과 기본 계정 3개를 유지한다. `accounts`에는 추가 계정의 ID(GUID N), 서비스 ID, 이름, 절대 로그인 폴더만 저장한다. `AccountProfile.Normalize`에서 잘못된 항목과 중복 ID·폴더를 제외한다. 삭제는 등록만 제거하며 CLI 로그인 파일을 삭제하지 않는다. 삭제된 runtime은 `Removed`와 세대 번호로 늦은 응답·이벤트를 폐기하고 소유 프로세스를 종료한다.
+
+추가 계정은 개별 `ProviderRuntime`과 `IUsageProvider`를 갖는다. 각자의 gate·조회 시각·로그인·오류를 유지하며 위젯에는 서비스별로 묶어 표시한다. 계정 이름은 같은 서비스의 계정이 여럿일 때 표시하고, 툴팁에는 이름과 CLI에서 확인한 계정 정보를 포함한다.
+
+`ProviderProfile.Apply`는 조회와 로그인에 같은 환경을 적용한다. Codex는 `CODEX_HOME`과 `cli_auth_credentials_store="file"`을 함께 사용하고, Claude는 `CLAUDE_CONFIG_DIR`와 그 폴더의 `.claude.json`, Grok는 `GROK_HOME`을 사용한다. 추가 계정에만 상위 프로세스의 API 키·OAuth override를 제거한다. Claude 대기·관측 이력은 기존 계정·조직 identity를 사용해 보존한다. 계정 폴더 지원은 [Claude 설정 문서](https://code.claude.com/docs/en/settings)와 [Grok 설정 문서](https://docs.x.ai/build/settings)에 설명되어 있다.
+
 ## 테스트
 
 xUnit이 아니다. 각 테스트 프로젝트가 실행 파일이고 `scripts/Verify.ps1`이 Release로 빌드한 뒤 실행한다.
 
-Core 테스트 실행 파일은 가짜 CLI로 다시 진입한다. `USAGE_MONITOR_GROK_SCENARIO`를 Claude 시나리오보다 먼저 본다. 빈 문자열은 설정되지 않은 것이다. 자식 프로세스가 환경 변수를 물려받으므로 한 테스트 안에서 시나리오를 바꿀 수 있다. Grok 1.x 가짜 CLI는 인자가 `agent --no-leader --leader-socket <grok-query와 leader-가 들어간 경로> stdio`일 때만 청구 응답을 준다. 2.x 가짜 CLI는 `usage --json`만 허용하며 새 JSON 형식·로그아웃·오류·시간 초과·출력 제한·취소를 검사한다.
+Core 테스트 실행 파일은 가짜 CLI로 다시 진입한다. `USAGE_MONITOR_GROK_SCENARIO`를 Claude 시나리오보다 먼저 본다. 빈 문자열은 설정되지 않은 것이다. 자식 프로세스가 환경 변수를 물려받으므로 한 테스트 안에서 시나리오를 바꿀 수 있다. Grok 1.x 가짜 CLI는 인자가 `agent --no-leader --leader-socket <grok-query와 leader-가 들어간 경로> stdio`일 때만 청구 응답을 준다. 2.x 가짜 CLI는 `usage --json`만 허용하며 새 JSON 형식·로그아웃·오류·시간 초과·출력 제한·취소·다중 계정 격리를 검사한다.
 
 Services 테스트는 `src/UsageMonitor/Services/*.cs`를 포함한다. 그 폴더에 파일을 추가하면 테스트 프로젝트 수정 없이 컴파일된다. `MainWindow`는 포함하지 않는다. 창 쪽 컴파일 오류는 솔루션 빌드와 Presentation 테스트가 잡는다.
 

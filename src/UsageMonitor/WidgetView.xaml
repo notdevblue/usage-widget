@@ -36,9 +36,17 @@
                 <Grid ToolTip="{Binding HoverText}">
                   <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="42" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                  <Grid Height="20" VerticalAlignment="Top">
-                    <TextBlock Text="{Binding ProviderName}" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,5,0" />
-                  </Grid>
+                  <StackPanel VerticalAlignment="Top" Margin="0,3,5,0">
+                    <TextBlock Text="{Binding ProviderName}" FontSize="10.5" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding AccountLabel}" FontSize="8" Foreground="{DynamicResource SecondaryBrush}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding AccountLabel}">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Style.Triggers><DataTrigger Binding="{Binding AccountLabel}" Value=""><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </StackPanel>
                   <ItemsControl Grid.Column="1" ItemsSource="{Binding Metrics}" Visibility="{Binding HasMetrics, Converter={StaticResource VisibleWhenTrue}}">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate>

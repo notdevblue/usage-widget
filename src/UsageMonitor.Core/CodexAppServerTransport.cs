@@ -10,6 +10,7 @@ namespace UsageMonitor.Core;
 internal sealed class CodexAppServerTransport : IAsyncDisposable
 {
     private readonly string executablePath;
+    private readonly string profileDirectory;
     private readonly Process process = new();
     private readonly SemaphoreSlim connectionGate = new(1, 1);
     private readonly SemaphoreSlim writeGate = new(1, 1);
@@ -27,9 +28,10 @@ internal sealed class CodexAppServerTransport : IAsyncDisposable
     internal event Action<string, JsonElement> NotificationReceived = delegate { };
     internal event Action ConnectionClosed = delegate { };
 
-    internal CodexAppServerTransport(string executablePath)
+    internal CodexAppServerTransport(string executablePath, string profileDirectory = "")
     {
         this.executablePath = executablePath;
+        this.profileDirectory = profileDirectory;
     }
 
     internal bool IsUsable => Volatile.Read(ref failed) == 0 && Volatile.Read(ref disposed) == 0;
@@ -64,6 +66,12 @@ internal sealed class CodexAppServerTransport : IAsyncDisposable
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8
                 };
+                ProviderProfile.Apply(process.StartInfo, "codex", profileDirectory);
+                if (profileDirectory.Length > 0)
+                {
+                    process.StartInfo.ArgumentList.Add("-c");
+                    process.StartInfo.ArgumentList.Add("cli_auth_credentials_store=\"file\"");
+                }
                 process.StartInfo.ArgumentList.Add("app-server");
                 process.StartInfo.ArgumentList.Add("--stdio");
                 try

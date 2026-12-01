@@ -31,6 +31,7 @@ public sealed record AppSettings
     public string CodexPath { get; init; } = "";
     public string ClaudePath { get; init; } = "";
     public string GrokPath { get; init; } = "";
+    public AccountProfile[] Accounts { get; init; } = [];
 
     public bool IsProviderVisible(string providerId)
     {

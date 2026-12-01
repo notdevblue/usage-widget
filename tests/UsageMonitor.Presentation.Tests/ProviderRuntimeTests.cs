@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
@@ -27,7 +28,88 @@ internal static class ProviderRuntimeTests
         MissingQuotaKeepsStatusRow();
         ClaudeSummaryKeepsModelDetails();
         CachedUsagePreservesStatus();
+        SameProviderAccountsStayIndependent();
+        AccountSettingsActionsStayScoped();
         Console.WriteLine($"PASS {assertions} provider runtime assertions");
+    }
+
+    private static void SameProviderAccountsStayIndependent()
+    {
+        using var fixture = new Fixture();
+        var profile = new AccountProfile { ProviderId = "codex", Name = "Second", Directory = Path.Combine(Path.GetTempPath(), "test-profile") };
+        var fail = false;
+        var pending = new TaskCompletionSource<UsageSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new ControlledProvider("codex", _ => pending.Task);
+        var second = new ControlledProvider("codex", _ => fail
+            ? Task.FromException<UsageSnapshot>(new InvalidOperationException("controlled account failure"))
+            : Task.FromResult(Snapshot("codex", 23)));
+        fixture.Install("codex", first);
+        var runtime = fixture.InstallAdditional(profile, second);
+        var firstRead = fixture.InvokeTask("RefreshProviderAsync", fixture.Runtime("codex"));
+        PumpTask(fixture.InvokeTask("RefreshProviderAsync", runtime));
+        Check(!firstRead.IsCompleted && View(runtime).Metrics.Single().Amount == "23", "A second account must publish while the first account of the same provider is pending.");
+        pending.SetResult(Snapshot("codex", 81));
+        PumpTask(firstRead);
+        var root = GetField<UsageMonitor.Presentation.WidgetViewModel>(fixture.Window, "_view");
+        Check(root.Providers.Count(view => view.ProviderId == "codex") == 2, "Both accounts of one provider must appear on the widget.");
+        Check(View(runtime).AccountLabel == "Second" && View(fixture.Runtime("codex")).AccountLabel == "기본 계정", "Same-provider rows need distinct account labels.");
+        Check(View(runtime).HoverText.Contains("Second") && View(runtime).HoverText.Contains(View(runtime).Account), "Account tooltip must identify both the profile and signed-in account.");
+        fail = true;
+        PumpTask(fixture.InvokeTask("RefreshProviderAsync", runtime));
+        Check(View(runtime).Stale && !View(fixture.Runtime("codex")).Stale, "A failed account must not mark the same provider's other account stale.");
+        SetField(fixture.Window, "_settings", new AppSettings { Accounts = [profile], ShowCodex = false });
+        fixture.Invoke("RenderSnapshots");
+        Check(root.Providers.All(view => view.ProviderId != "codex"), "Provider visibility must hide every account of that provider.");
+        SetField(fixture.Window, "_settings", new AppSettings { Accounts = [profile] });
+        fixture.Invoke("RenderSnapshots");
+        Check(root.Providers.Count(view => view.ProviderId == "codex") == 2, "Reenabling a provider must restore every account.");
+
+        var directory = Path.Combine(Path.GetTempPath(), "UsageMonitor.AccountRuntimeTests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            SetField(fixture.Window, "_store", new SettingsStore(directory));
+            SetField(fixture.Window, "_preview", false);
+            PumpTask(fixture.InvokeTask("RemoveAccountAsync", profile.Id));
+            Check(root.Providers.Count(view => view.ProviderId == "codex") == 1, "Removing a profile must leave the default account displayed.");
+            Check(new SettingsStore(directory).Load().Accounts.Length == 0, "Profile removal must survive restart.");
+            Check(View(fixture.Runtime("codex")).Metrics.Single().Amount == "81", "Removing one account must preserve another account's quota.");
+            Check(GetProperty<bool>(runtime, "Removed"), "Removed accounts must retire future callbacks.");
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    private static void AccountSettingsActionsStayScoped()
+    {
+        var window = new SettingsWindow(new());
+        try
+        {
+            var first = new AccountProfile { Name = "One", Directory = Path.Combine(Path.GetTempPath(), "one") };
+            var second = new AccountProfile { Name = "Two", Directory = Path.Combine(Path.GetTempPath(), "two") };
+            var states = new System.Collections.Generic.Dictionary<string, AccountConnectionState>
+            {
+                [first.Id] = new("one@example.invalid", "Login One", "", true, true),
+                [second.Id] = new("two@example.invalid", "Login Two", "", true, false)
+            };
+            var loginId = "";
+            var removeId = "";
+            window.AccountLoginRequested += id => loginId = id;
+            window.AccountRemoveRequested += id => removeId = id;
+            window.UpdateAccounts([first, second], states);
+            var field = typeof(SettingsWindow).GetField("additionalAccounts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var panel = (System.Windows.Controls.StackPanel)field.GetValue(window)!;
+            var rows = panel.Children.Cast<System.Windows.Controls.StackPanel>().ToArray();
+            var buttons = rows[0].Children.OfType<System.Windows.Controls.Button>().ToArray();
+            buttons[0].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            buttons[1].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check(loginId == first.Id && removeId == first.Id, "Account controls must address a stable account ID, never provider index.");
+            Check(!rows[1].Children.OfType<System.Windows.Controls.Button>().Last().IsEnabled, "Removing a profile must be unavailable during login.");
+            window.UpdateAccounts([second], states);
+            Check(panel.Children.Count == 1 && ReferenceEquals(panel.Children[0], rows[1]), "A profile update must remove only the requested account's controls.");
+        }
+        finally { window.Close(); }
     }
 
     private static void CachedUsagePreservesStatus()
@@ -306,6 +388,22 @@ internal static class ProviderRuntimeTests
             GetProperty<IUsageProvider>(runtime, "Provider").DisposeAsync().GetAwaiter().GetResult();
             SetProperty(runtime, "Provider", provider);
             SetProperty(runtime, "Location", new ExecutableLocation { Found = true, Source = "Controlled test provider" });
+        }
+
+        internal object InstallAdditional(AccountProfile profile, ControlledProvider provider)
+        {
+            var current = GetField<Array>(Window, "_providers");
+            var type = current.GetType().GetElementType()!;
+            var runtime = Activator.CreateInstance(type, new object[] { profile.ProviderId, "Codex", profile })!;
+            SetProperty(runtime, "Provider", provider);
+            SetProperty(runtime, "Location", new ExecutableLocation { Found = true, Source = "Controlled account" });
+            SetProperty(runtime, "NextRefreshAt", DateTimeOffset.UtcNow.AddMinutes(10));
+            var extended = Array.CreateInstance(type, current.Length + 1);
+            Array.Copy(current, extended, current.Length);
+            extended.SetValue(runtime, current.Length);
+            SetField(Window, "_providers", extended);
+            SetField(Window, "_settings", new AppSettings { Accounts = [profile] });
+            return runtime;
         }
 
         internal object Invoke(string name, params object[] arguments)

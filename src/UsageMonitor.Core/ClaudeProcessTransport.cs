@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace UsageMonitor.Core;
 
-internal sealed class ClaudeProcessTransport(string executablePath, TimeSpan requestTimeout)
+internal sealed class ClaudeProcessTransport(string executablePath, TimeSpan requestTimeout, string profileDirectory = "")
 {
     private const int OutputLimit = 1024 * 1024;
 
@@ -56,6 +56,7 @@ internal sealed class ClaudeProcessTransport(string executablePath, TimeSpan req
                 StandardErrorEncoding = Encoding.UTF8
             }
         };
+        ProviderProfile.Apply(process.StartInfo, "claude", profileDirectory);
         foreach (var argument in arguments)
         {
             process.StartInfo.ArgumentList.Add(argument);

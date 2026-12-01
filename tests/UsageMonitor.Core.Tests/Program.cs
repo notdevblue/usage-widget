@@ -10,6 +10,8 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("USAGE_MONITOR_PROFILE_TEST")))
+            return await ProfileIsolationTests.RunFakeAsync(args);
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("USAGE_MONITOR_GROK_SCENARIO")))
         {
             return await FakeGrokCli.RunAsync(args);
@@ -48,7 +50,7 @@ internal static class Program
         };
 
         var failed = 0;
-        var allTests = tests.Concat(ClaudeTests.All).Concat(ClaudeHistoryTests.All).Concat(GrokTests.All).ToArray();
+        var allTests = tests.Concat(ClaudeTests.All).Concat(ClaudeHistoryTests.All).Concat(GrokTests.All).Concat(ProfileIsolationTests.All).ToArray();
         foreach (var test in allTests)
         {
             try

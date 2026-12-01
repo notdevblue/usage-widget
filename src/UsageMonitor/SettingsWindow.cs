@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -8,8 +10,15 @@ using UsageMonitor.Services;
 
 namespace UsageMonitor;
 
+public sealed record AccountConnectionState(string Account, string Action, string Detail, bool CanLogin, bool CanRemove);
+
 public sealed class SettingsWindow : Window
 {
+    private readonly StackPanel additionalAccounts = new();
+    private readonly Dictionary<string, (TextBlock Status, Button Login, Button Remove)> accountRows = new();
+    private readonly ComboBox accountProvider = new();
+    private readonly TextBox accountName = new() { MaxLength = 40 };
+    private readonly TextBox accountDirectory = new();
     private readonly CheckBox pinOption = new();
     private readonly CheckBox startupOption = new() { IsEnabled = false };
     private readonly ComboBox fiveHourOption = new();
@@ -50,6 +59,9 @@ public sealed class SettingsWindow : Window
     public event Action GrokLoginRequested = delegate { };
     public event Action GrokExecutableRequested = delegate { };
     public event Action QuitRequested = delegate { };
+    public event Action<string, string, string> AccountAddRequested = delegate { };
+    public event Action<string> AccountLoginRequested = delegate { };
+    public event Action<string> AccountRemoveRequested = delegate { };
 
     public SettingsWindow(AppSettings settings)
     {
@@ -163,6 +175,7 @@ public sealed class SettingsWindow : Window
         body.Children.Add(BuildConnection());
         body.Children.Add(BuildClaudeConnection());
         body.Children.Add(BuildGrokConnection());
+        body.Children.Add(BuildAdditionalAccounts());
         root.Children.Add(new ScrollViewer
         {
             Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -309,6 +322,96 @@ public sealed class SettingsWindow : Window
         executableButton.Click += (_, _) => ExecutableRequested();
         section.Children.Add(executableButton);
         return section;
+    }
+
+    private static void ConfigureAccountInput(TextBox input)
+    {
+        input.Width = 170;
+        input.Padding = new Thickness(6, 4, 6, 4);
+        input.SetResourceReference(Control.BackgroundProperty, "SurfaceBrush");
+        input.SetResourceReference(Control.ForegroundProperty, "TextBrush");
+        input.SetResourceReference(Control.BorderBrushProperty, "LineBrush");
+        input.SetResourceReference(TextBox.CaretBrushProperty, "TextBrush");
+    }
+
+    private StackPanel BuildAdditionalAccounts()
+    {
+        var section = Section("추가 계정");
+        var hint = Text("같은 서비스의 계정을 여러 개 등록할 수 있어요. 기본 계정과 함께 위젯에 표시돼요.", 11);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.Margin = new Thickness(0, 0, 0, 12);
+        section.Children.Add(hint);
+        section.Children.Add(additionalAccounts);
+        AddChoices(accountProvider, ["Codex", "Claude", "Grok"], "추가할 서비스");
+        accountProvider.SelectedIndex = 0;
+        section.Children.Add(Row("서비스", accountProvider));
+        AutomationProperties.SetName(accountName, "계정 이름");
+        ConfigureAccountInput(accountName);
+        section.Children.Add(Row("계정 이름", accountName));
+        AutomationProperties.SetName(accountDirectory, "로그인 폴더");
+        ConfigureAccountInput(accountDirectory);
+        section.Children.Add(Row("로그인 폴더", accountDirectory));
+        var folder = Button("로그인 폴더 선택…", () =>
+        {
+            using var dialog = new System.Windows.Forms.FolderBrowserDialog { Description = "별도 계정으로 로그인한 CLI 설정 폴더 선택" };
+            if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                accountDirectory.Text = dialog.SelectedPath;
+        });
+        section.Children.Add(folder);
+        var detail = Text("폴더를 비우면 새 전용 폴더를 만들어요. 등록 후 로그인 버튼으로 연결하세요. 삭제 시 로그인 파일은 유지돼요.", 10);
+        detail.TextWrapping = TextWrapping.Wrap;
+        detail.Margin = new Thickness(0, 7, 0, 10);
+        section.Children.Add(detail);
+        section.Children.Add(Button("계정 추가", () =>
+        {
+            if (accountName.Text.Trim().Length == 0)
+            {
+                ShowFeedback("구분하기 쉬운 계정 이름을 입력해주세요.");
+                return;
+            }
+            var provider = accountProvider.SelectedIndex switch { 1 => "claude", 2 => "grok", _ => "codex" };
+            AccountAddRequested(provider, accountName.Text.Trim(), accountDirectory.Text.Trim());
+        }));
+        return section;
+    }
+
+    public void UpdateAccounts(AccountProfile[] profiles, IReadOnlyDictionary<string, AccountConnectionState> states)
+    {
+        var ids = profiles.Select(profile => profile.Id).ToHashSet();
+        foreach (var id in accountRows.Keys.Where(id => !ids.Contains(id)).ToArray())
+        {
+            additionalAccounts.Children.Remove((UIElement)accountRows[id].Status.Parent);
+            accountRows.Remove(id);
+        }
+        foreach (var profile in profiles)
+        {
+            if (!accountRows.TryGetValue(profile.Id, out var row))
+            {
+                var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+                var heading = Text($"{profile.ProviderId switch { "claude" => "Claude", "grok" => "Grok", _ => "Codex" }} · {profile.Name}", 12, false);
+                heading.TextTrimming = TextTrimming.CharacterEllipsis;
+                heading.ToolTip = profile.Directory;
+                panel.Children.Add(heading);
+                var status = Text("연결 확인 중", 11);
+                status.TextWrapping = TextWrapping.Wrap;
+                status.Margin = new Thickness(0, 5, 0, 7);
+                panel.Children.Add(status);
+                var login = Button("로그인", () => AccountLoginRequested(profile.Id));
+                var remove = Button("계정 삭제", () => AccountRemoveRequested(profile.Id));
+                panel.Children.Add(login);
+                panel.Children.Add(remove);
+                additionalAccounts.Children.Add(panel);
+                row = (status, login, remove);
+                accountRows.Add(profile.Id, row);
+            }
+            if (!states.TryGetValue(profile.Id, out var state))
+                continue;
+            row.Status.Text = string.IsNullOrEmpty(state.Account) ? "연결된 계정 없음" : state.Account;
+            row.Status.ToolTip = state.Detail;
+            row.Login.Content = string.IsNullOrEmpty(state.Action) ? "로그인" : state.Action;
+            row.Login.IsEnabled = state.CanLogin;
+            row.Remove.IsEnabled = state.CanRemove;
+        }
     }
 
     private StackPanel BuildClaudeConnection()

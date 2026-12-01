@@ -16,6 +16,13 @@ public sealed class WidgetViewModel : DependencyObject
     public string ProviderId { get; init; } = "codex";
     public string ProviderName { get; init; } = "Codex";
 
+    public static readonly DependencyProperty AccountLabelProperty = DependencyProperty.Register(nameof(AccountLabel), typeof(string), typeof(WidgetViewModel), new PropertyMetadata(""));
+    public string AccountLabel
+    {
+        get => (string)GetValue(AccountLabelProperty);
+        set => SetValue(AccountLabelProperty, value);
+    }
+
     public static readonly DependencyProperty PlanProperty = DependencyProperty.Register(nameof(Plan), typeof(string), typeof(WidgetViewModel), new PropertyMetadata(""));
     public string Plan
     {

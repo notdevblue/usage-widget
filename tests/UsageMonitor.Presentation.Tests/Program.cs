@@ -33,6 +33,7 @@ internal static class Program
             IconButtons();
             StandaloneSettings();
             CompactWidget();
+            MultipleAccounts();
             CodexResetNoticeTests.Run();
             CompactBarTests.Run();
             UsageColorTests.Run();
@@ -279,6 +280,41 @@ internal static class Program
         {
             ProviderName = providerName
         };
+
+    private static void MultipleAccounts()
+    {
+        foreach (var theme in new[] { WidgetTheme.Light, WidgetTheme.Dark })
+        {
+            ApplyPalette(theme);
+            var root = new WidgetViewModel();
+            foreach (var name in new[] { "기본 계정", "Personal", "Other account" })
+            {
+                var model = new WidgetViewModel { ProviderId = "codex", ProviderName = "Codex", AccountLabel = name };
+                model.Metrics.Add(WidgetMetric("Codex", 36, 10080));
+                model.Update();
+                root.Providers.Add(model);
+            }
+            var view = new WidgetView { DataContext = root };
+            RenderWidget(view, $"multiple-accounts-{theme.ToString().ToLowerInvariant()}.png");
+            Equal(3, Descendants<ProgressBar>(view).Count());
+            True(Descendants<TextBlock>(view).Any(text => text.Text == "Personal" && text.ActualHeight > 0));
+            var settings = new SettingsWindow(new AppSettings { Theme = theme });
+            try
+            {
+                var panel = (FrameworkElement)settings.Content;
+                Render(panel, 390, 740, "multiple-accounts-settings-initial.png");
+                var scroll = Descendants<ScrollViewer>(panel).First();
+                scroll.ScrollToEnd();
+                panel.UpdateLayout();
+                Render(panel, 390, 740, $"multiple-accounts-settings-{theme.ToString().ToLowerInvariant()}.png");
+                var inputs = Descendants<TextBox>(panel).ToArray();
+                Equal(2, inputs.Length);
+                True(inputs.All(input => input.ActualWidth == 170));
+                True(Descendants<Button>(panel).Any(button => Equals(button.Content, "계정 추가")));
+            }
+            finally { settings.Close(); }
+        }
+    }
 
     private static void RenderWidget(WidgetView view, string name)
     {

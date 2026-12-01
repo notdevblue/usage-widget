@@ -6,9 +6,14 @@ using UsageMonitor.Services;
 
 namespace UsageMonitor.Providers;
 
-internal sealed class ProviderRuntime(string id, string name)
+internal sealed class ProviderRuntime(string id, string name, AccountProfile? profile = null)
 {
     public string Id { get; } = id;
+    public string AccountId { get; } = profile?.Id ?? id;
+    public string ProfileDirectory { get; } = profile?.Directory ?? "";
+    public string AccountLabel { get; } = profile?.Name ?? "기본 계정";
+    public bool IsAdditional => ProfileDirectory.Length > 0;
+    public bool Removed { get; set; }
     public string Name { get; } = name;
     public IUsageProvider Provider { get; set; } = new UnavailableUsageProvider(id, name);
     public ExecutableLocation Location { get; set; } = new();
